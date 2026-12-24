@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 560" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',sans-serif" role="img" aria-label="一个用户一个 microVM 的架构图">
+<defs><marker id="b" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#2563eb"/></marker><marker id="g" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#059669"/></marker><marker id="o" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#ea580c"/></marker><marker id="y" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#6b7280"/></marker></defs>
+<rect width="1080" height="560" fill="#fff"/>
+<rect x="330" y="40" width="470" height="470" rx="14" fill="#f5f9ff" stroke="#257de0" stroke-width="1.5" stroke-dasharray="7,5"/>
+<text x="350" y="68" font-size="15" fill="#1757ac" font-weight="600" text-anchor="start">用户专属 microVM（基线 2C8G，峰值 8C32G）</text>
+<path d="M150 118 H166 V240 H176" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<path d="M150 240 H176" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<path d="M150 362 H166 V240 H176" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<path d="M286 240 H352" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<path d="M462 240 H480 V130 H500" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<path d="M462 240 H500" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<path d="M462 240 H480 V350 H500" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<path d="M760 130 H888" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<path d="M760 240 H824 V276 H888" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#g)" stroke-dasharray="6,4"/>
+<path d="M888 300 H812 V350 H762" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#g)" />
+<path d="M630 390 V428" fill="none" stroke="#ea580c" stroke-width="2" marker-end="url(#o)" />
+<rect x="40" y="90" width="110" height="56" rx="8" fill="#fff" stroke="#c2c2c2" stroke-width="1.5" />
+<text x="95" y="123" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">聊天 A</text>
+<rect x="40" y="212" width="110" height="56" rx="8" fill="#fff" stroke="#c2c2c2" stroke-width="1.5" />
+<text x="95" y="245" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">聊天 B</text>
+<rect x="40" y="334" width="110" height="56" rx="8" fill="#fff" stroke="#c2c2c2" stroke-width="1.5" />
+<text x="95" y="367" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">聊天 C</text>
+<text x="95" y="430" font-size="12" fill="#666666" font-weight="400" text-anchor="middle">同一用户的多个窗口</text>
+<rect x="178" y="200" width="108" height="80" rx="8" fill="#fff" stroke="#257de0" stroke-width="1.5" />
+<text x="232" y="228" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">业务后端</text>
+<text x="232" y="248" font-size="11" fill="#666666" font-weight="400" text-anchor="middle">鉴权后由用户 ID</text>
+<text x="232" y="264" font-size="11" fill="#666666" font-weight="400" text-anchor="middle">算出 session ID</text>
+<rect x="354" y="205" width="108" height="70" rx="8" fill="#fff" stroke="#257de0" stroke-width="1.5" />
+<text x="408" y="235" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">会话路由</text>
+<text x="408" y="255" font-size="11" fill="#666666" font-weight="400" text-anchor="middle">按 chat_id 分发</text>
+<rect x="502" y="90" width="258" height="80" rx="8" fill="#fff" stroke="#c2c2c2" stroke-width="1.5" />
+<text x="631" y="124" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">聊天 A 的运行</text>
+<text x="631" y="146" font-size="12" fill="#666666" font-weight="400" text-anchor="middle">正在输出，前台</text>
+<rect x="502" y="200" width="258" height="80" rx="8" fill="#fff" stroke="#c2c2c2" stroke-width="1.5" />
+<text x="631" y="234" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">聊天 B 的运行</text>
+<text x="631" y="256" font-size="12" fill="#666666" font-weight="400" text-anchor="middle">用户已切走，继续跑</text>
+<rect x="502" y="310" width="258" height="80" rx="8" fill="#fff" stroke="#c2c2c2" stroke-width="1.5" />
+<text x="631" y="344" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">聊天 C 的运行</text>
+<text x="631" y="366" font-size="12" fill="#666666" font-weight="400" text-anchor="middle">同会话排队，跨会话并行</text>
+<rect x="502" y="430" width="258" height="60" rx="8" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5" />
+<text x="631" y="455" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">重任务子进程</text>
+<text x="631" y="475" font-size="12" fill="#666666" font-weight="400" text-anchor="middle">需自行限制内存与同时运行数</text>
+<rect x="890" y="95" width="150" height="70" rx="8" fill="#fff" stroke="#c2c2c2" stroke-width="1.5" />
+<text x="965" y="126" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">Bedrock GPT</text>
+<text x="965" y="146" font-size="12" fill="#666666" font-weight="400" text-anchor="middle">Agents SDK 调用</text>
+<path d="M890 262 V338 A75 12 0 0 0 1040 338 V262" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/><ellipse cx="965" cy="262" rx="75" ry="12" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
+<text x="965" y="302" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">DynamoDB</text>
+<text x="965" y="322" font-size="12" fill="#666666" font-weight="400" text-anchor="middle">聊天记录与任务状态</text>
+<path d="M340 536 h28" stroke="#2563eb" stroke-width="2" />
+<text x="376" y="540" font-size="12" fill="#666666" font-weight="400" text-anchor="start">请求与响应</text>
+<path d="M480 536 h28" stroke="#059669" stroke-width="2" stroke-dasharray="6,4"/>
+<text x="516" y="540" font-size="12" fill="#666666" font-weight="400" text-anchor="start">写入记录</text>
+<path d="M610 536 h28" stroke="#059669" stroke-width="2" />
+<text x="646" y="540" font-size="12" fill="#666666" font-weight="400" text-anchor="start">恢复上下文</text>
+<path d="M750 536 h28" stroke="#ea580c" stroke-width="2" />
+<text x="786" y="540" font-size="12" fill="#666666" font-weight="400" text-anchor="start">启动任务</text>
+</svg>

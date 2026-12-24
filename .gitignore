@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+cdk.out/
+outputs.json
+results/raw/
+task_plan.md
+findings.md
+progress.md
+env.sh

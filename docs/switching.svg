@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 690" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',sans-serif" role="img" aria-label="切换会话与恢复上下文的时序图">
+<defs><marker id="b" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#2563eb"/></marker><marker id="g" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#059669"/></marker><marker id="o" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#ea580c"/></marker><marker id="y" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#6b7280"/></marker></defs>
+<rect width="960" height="690" fill="#fff"/>
+<rect x="24" y="440" width="912" height="230" rx="10" fill="#fff7ed"/>
+<text x="150" y="464" font-size="13" fill="#9a3412" font-weight="600" text-anchor="start">microVM 被回收之后</text>
+<path d="M130 64 V666" stroke="#c2c2c2" stroke-dasharray="4,4"/>
+<rect x="45" y="24" width="170" height="40" rx="8" fill="#fff" stroke="#257de0" stroke-width="1.5" />
+<text x="130" y="49" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">用户界面</text>
+<path d="M480 64 V666" stroke="#c2c2c2" stroke-dasharray="4,4"/>
+<rect x="395" y="24" width="170" height="40" rx="8" fill="#fff" stroke="#257de0" stroke-width="1.5" />
+<text x="480" y="49" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">用户的 microVM</text>
+<path d="M830 64 V666" stroke="#c2c2c2" stroke-dasharray="4,4"/>
+<rect x="745" y="24" width="170" height="40" rx="8" fill="#fff" stroke="#257de0" stroke-width="1.5" />
+<text x="830" y="49" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">DynamoDB</text>
+<rect x="474" y="96" width="12" height="284" fill="#cce3fd" stroke="#257de0"/>
+<rect x="492" y="176" width="12" height="64" fill="#cce3fd" stroke="#257de0"/>
+<path d="M138 100 H472" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<text x="305.0" y="92" font-size="13" fill="#191919" font-weight="400" text-anchor="middle">在聊天 A 提问</text>
+<path d="M472 136 H138" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<text x="305.0" y="128" font-size="13" fill="#191919" font-weight="400" text-anchor="middle">流式输出事件 0–11</text>
+<path d="M138 180 H472" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<text x="305.0" y="172" font-size="13" fill="#191919" font-weight="400" text-anchor="middle">切到聊天 B 并提问（A 的连接断开）</text>
+<path d="M472 236 H138" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<text x="305.0" y="228" font-size="13" fill="#191919" font-weight="400" text-anchor="middle">B 正常回答</text>
+<text x="516" y="212" font-size="12" fill="#666666" font-weight="400" text-anchor="start">A 在后台继续生成，事件存入缓冲</text>
+<path d="M138 292 H472" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<text x="305.0" y="284" font-size="13" fill="#191919" font-weight="400" text-anchor="middle">切回 A：attach，从事件 12 开始</text>
+<path d="M472 336 H138" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<text x="305.0" y="328" font-size="13" fill="#191919" font-weight="400" text-anchor="middle">补发缺失部分，再接着流式输出</text>
+<path d="M488 376 H822" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#g)" stroke-dasharray="6,4"/>
+<text x="655.0" y="368" font-size="13" fill="#191919" font-weight="400" text-anchor="middle">回答完成，写入回答</text>
+<path d="M138 500 H472" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<text x="305.0" y="492" font-size="13" fill="#191919" font-weight="400" text-anchor="middle">再次打开聊天 A 提问（session ID 不变）</text>
+<rect x="395" y="516" width="170" height="38" rx="8" fill="#fff" stroke="#ea580c" stroke-width="1.5" />
+<text x="480" y="540" font-size="12" fill="#191919" font-weight="600" text-anchor="middle">平台启动新 microVM</text>
+<path d="M822 586 H488" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#g)" />
+<text x="655.0" y="578" font-size="13" fill="#191919" font-weight="400" text-anchor="middle">读取聊天 A 的历史</text>
+<path d="M472 624 H138" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<text x="305.0" y="616" font-size="13" fill="#191919" font-weight="400" text-anchor="middle">带着完整上下文继续回答</text>
+</svg>

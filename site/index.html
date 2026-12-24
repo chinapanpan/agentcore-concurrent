@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>一个用户一个 microVM：AgentCore Runtime 多会话并发与垂直扩容实测</title>
+<style>
+:root{--ink:#191919;--sub:#666;--line:#e7e7e7;--blue:#257de0;--orange:#f47230;--bg:#f9f9f9;--good:#006c10;--bad:#b3261e}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.75 -apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif}
+main{max-width:1000px;margin:0 auto;padding:48px 20px 80px}h1{font-size:32px;line-height:1.3;margin:0 0 12px}h2{font-size:24px;margin:64px 0 12px}h3{font-size:18px;margin:36px 0 6px}
+p{margin:8px 0 14px;max-width:46em}.sub{color:var(--sub);font-size:14px}a{color:#1b64be}
+nav{display:flex;gap:18px;flex-wrap:wrap;margin:20px 0 28px;font-size:14px}nav a{text-decoration:none}nav a:hover{text-decoration:underline}
+.answer{background:#fff;border:1px solid var(--line);border-radius:12px;padding:22px 26px}.answer p:last-child{margin-bottom:0}
+.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:18px 0}.tile{background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px 18px}.tile b{display:block;font-size:28px;line-height:1.25}.tile span{font-size:13px;color:var(--sub);display:block;line-height:1.5}
+figure{background:#fff;border:1px solid var(--line);border-radius:12px;margin:18px 0;padding:18px 20px}figcaption{font-weight:600;margin-bottom:2px}figure .sub{margin:0 0 8px}figure>svg{width:100%;height:auto;display:block}
+.scroll{overflow-x:auto}.scroll svg{min-width:720px;width:100%;display:block}
+.legend{display:flex;gap:18px;font-size:13px;color:var(--sub);margin:4px 0}.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.duo{display:grid;grid-template-columns:1fr 1fr;gap:14px}.duo figure{margin:0;min-width:0}
+table{border-collapse:collapse;width:100%;font-size:14px;background:#fff}th,td{border-bottom:1px solid var(--line);padding:9px 10px;text-align:left;vertical-align:top}th{color:var(--sub);font-weight:600}td.n{font-variant-numeric:tabular-nums}
+.scroll th,.scroll td:first-child{white-space:nowrap}.scroll table{min-width:560px}details{font-size:14px;margin-top:8px}summary{cursor:pointer;color:var(--sub)}
+.ok{color:var(--good);font-weight:600}.no{color:var(--bad);font-weight:600}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}pre{background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px 16px;overflow-x:auto;line-height:1.6}
+#tip{position:fixed;pointer-events:none;background:#191919;color:#fff;font-size:12.5px;line-height:1.5;padding:7px 10px;border-radius:7px;opacity:0;white-space:pre;z-index:9}
+.hit:focus{outline:2px solid var(--blue)}ol li,ul li{margin:6px 0;max-width:46em}
+@media(max-width:760px){.tiles{grid-template-columns:1fr 1fr}.duo{grid-template-columns:1fr}h1{font-size:26px}}
+</style></head><body><main>
+<h1>一个用户一个 microVM：多会话并发与垂直扩容实测</h1>
+<p class="sub">Amazon Bedrock AgentCore Runtime V2，us-west-2，ARM64，OpenAI Agents SDK，镜像部署。测试日期 2026-12-24。<a href="https://github.com/chinapanpan/agentcore-concurrent">代码与汇总数据</a></p>
+<nav><a href="#design">方案</a><a href="#scale">垂直扩容</a><a href="#conc">并发</a><a href="#fail">故障边界</a><a href="#todo">落地清单</a><a href="#method">测试方法</a></nav>
+<div class="answer"><p><strong>结论：可行，同一用户的多个聊天会话可以共用一个 microVM。</strong>从 2 核 8G 突发到 8 核 32G 时，没有重启、断线或爬坡等待，算力在第 1 秒就到位。这里说的是已经启动的 microVM，新启动时仍有约 2～5 秒的首次等待。</p>
+<p>要做到用户无感，还有两个前提：重任务最多占 7 个核，并且给每个任务设内存上限。占满 8 核时聊天会变慢，内存写满时整个 microVM 会被替换。</p></div>
+<div class="tiles" id="tiles"></div>
+
+<h2 id="design">方案：microVM 归用户，会话归程序</h2>
+<p>AgentCore 只认 <code>runtimeSessionId</code>：同一个 ID 的请求会进入同一个 microVM。因此让这个 ID 代表用户，把 <code>chat_id</code> 放进请求内容，由容器里的程序区分会话。</p>
+<figure><figcaption>总体架构</figcaption><div class="scroll"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 560" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',sans-serif" role="img" aria-label="一个用户一个 microVM 的架构图">
+<defs><marker id="b" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#2563eb"/></marker><marker id="g" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#059669"/></marker><marker id="o" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#ea580c"/></marker><marker id="y" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#6b7280"/></marker></defs>
+<rect width="1080" height="560" fill="#fff"/>
+<rect x="330" y="40" width="470" height="470" rx="14" fill="#f5f9ff" stroke="#257de0" stroke-width="1.5" stroke-dasharray="7,5"/>
+<text x="350" y="68" font-size="15" fill="#1757ac" font-weight="600" text-anchor="start">用户专属 microVM（基线 2C8G，峰值 8C32G）</text>
+<path d="M150 118 H166 V240 H176" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<path d="M150 240 H176" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<path d="M150 362 H166 V240 H176" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<path d="M286 240 H352" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<path d="M462 240 H480 V130 H500" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<path d="M462 240 H500" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<path d="M462 240 H480 V350 H500" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<path d="M760 130 H888" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#b)" />
+<path d="M760 240 H824 V276 H888" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#g)" stroke-dasharray="6,4"/>
+<path d="M888 300 H812 V350 H762" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#g)" />
+<path d="M630 390 V428" fill="none" stroke="#ea580c" stroke-width="2" marker-end="url(#o)" />
+<rect x="40" y="90" width="110" height="56" rx="8" fill="#fff" stroke="#c2c2c2" stroke-width="1.5" />
+<text x="95" y="123" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">聊天 A</text>
+<rect x="40" y="212" width="110" height="56" rx="8" fill="#fff" stroke="#c2c2c2" stroke-width="1.5" />
+<text x="95" y="245" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">聊天 B</text>
+<rect x="40" y="334" width="110" height="56" rx="8" fill="#fff" stroke="#c2c2c2" stroke-width="1.5" />
+<text x="95" y="367" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">聊天 C</text>
+<text x="95" y="430" font-size="12" fill="#666666" font-weight="400" text-anchor="middle">同一用户的多个窗口</text>
+<rect x="178" y="200" width="108" height="80" rx="8" fill="#fff" stroke="#257de0" stroke-width="1.5" />
+<text x="232" y="228" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">业务后端</text>
+<text x="232" y="248" font-size="11" fill="#666666" font-weight="400" text-anchor="middle">鉴权后由用户 ID</text>
+<text x="232" y="264" font-size="11" fill="#666666" font-weight="400" text-anchor="middle">算出 session ID</text>
+<rect x="354" y="205" width="108" height="70" rx="8" fill="#fff" stroke="#257de0" stroke-width="1.5" />
+<text x="408" y="235" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">会话路由</text>
+<text x="408" y="255" font-size="11" fill="#666666" font-weight="400" text-anchor="middle">按 chat_id 分发</text>
+<rect x="502" y="90" width="258" height="80" rx="8" fill="#fff" stroke="#c2c2c2" stroke-width="1.5" />
+<text x="631" y="124" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">聊天 A 的运行</text>
+<text x="631" y="146" font-size="12" fill="#666666" font-weight="400" text-anchor="middle">正在输出，前台</text>
+<rect x="502" y="200" width="258" height="80" rx="8" fill="#fff" stroke="#c2c2c2" stroke-width="1.5" />
+<text x="631" y="234" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">聊天 B 的运行</text>
+<text x="631" y="256" font-size="12" fill="#666666" font-weight="400" text-anchor="middle">用户已切走，继续跑</text>
+<rect x="502" y="310" width="258" height="80" rx="8" fill="#fff" stroke="#c2c2c2" stroke-width="1.5" />
+<text x="631" y="344" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">聊天 C 的运行</text>
+<text x="631" y="366" font-size="12" fill="#666666" font-weight="400" text-anchor="middle">同会话排队，跨会话并行</text>
+<rect x="502" y="430" width="258" height="60" rx="8" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5" />
+<text x="631" y="455" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">重任务子进程</text>
+<text x="631" y="475" font-size="12" fill="#666666" font-weight="400" text-anchor="middle">需自行限制内存与同时运行数</text>
+<rect x="890" y="95" width="150" height="70" rx="8" fill="#fff" stroke="#c2c2c2" stroke-width="1.5" />
+<text x="965" y="126" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">Bedrock GPT</text>
+<text x="965" y="146" font-size="12" fill="#666666" font-weight="400" text-anchor="middle">Agents SDK 调用</text>
+<path d="M890 262 V338 A75 12 0 0 0 1040 338 V262" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/><ellipse cx="965" cy="262" rx="75" ry="12" fill="#ecfdf5" stroke="#059669" stroke-width="1.5"/>
+<text x="965" y="302" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">DynamoDB</text>
+<text x="965" y="322" font-size="12" fill="#666666" font-weight="400" text-anchor="middle">聊天记录与任务状态</text>
+<path d="M340 536 h28" stroke="#2563eb" stroke-width="2" />
+<text x="376" y="540" font-size="12" fill="#666666" font-weight="400" text-anchor="start">请求与响应</text>
+<path d="M480 536 h28" stroke="#059669" stroke-width="2" stroke-dasharray="6,4"/>
+<text x="516" y="540" font-size="12" fill="#666666" font-weight="400" text-anchor="start">写入记录</text>
+<path d="M610 536 h28" stroke="#059669" stroke-width="2" />
+<text x="646" y="540" font-size="12" fill="#666666" font-weight="400" text-anchor="start">恢复上下文</text>
+<path d="M750 536 h28" stroke="#ea580c" stroke-width="2" />
+<text x="786" y="540" font-size="12" fill="#666666" font-weight="400" text-anchor="start">启动任务</text>
+</svg></div></figure>
+<h3>用户切换会话时发生什么</h3>
+<p>关键是让 Agent 的运行与网络连接分开。用户切走只是断开了连接，运行还在继续，输出按序号存进缓冲。切回来时，客户端报出上次收到的序号，程序补发缺失部分，再接着流式输出。</p>
+<figure><figcaption>切走、切回，以及 microVM 被回收后的恢复</figcaption><div class="scroll"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 690" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',sans-serif" role="img" aria-label="切换会话与恢复上下文的时序图">
+<defs><marker id="sb" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#2563eb"/></marker><marker id="sg" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#059669"/></marker><marker id="so" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#ea580c"/></marker><marker id="sy" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0,10 3.5,0 7" fill="#6b7280"/></marker></defs>
+<rect width="960" height="690" fill="#fff"/>
+<rect x="24" y="440" width="912" height="230" rx="10" fill="#fff7ed"/>
+<text x="150" y="464" font-size="13" fill="#9a3412" font-weight="600" text-anchor="start">microVM 被回收之后</text>
+<path d="M130 64 V666" stroke="#c2c2c2" stroke-dasharray="4,4"/>
+<rect x="45" y="24" width="170" height="40" rx="8" fill="#fff" stroke="#257de0" stroke-width="1.5" />
+<text x="130" y="49" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">用户界面</text>
+<path d="M480 64 V666" stroke="#c2c2c2" stroke-dasharray="4,4"/>
+<rect x="395" y="24" width="170" height="40" rx="8" fill="#fff" stroke="#257de0" stroke-width="1.5" />
+<text x="480" y="49" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">用户的 microVM</text>
+<path d="M830 64 V666" stroke="#c2c2c2" stroke-dasharray="4,4"/>
+<rect x="745" y="24" width="170" height="40" rx="8" fill="#fff" stroke="#257de0" stroke-width="1.5" />
+<text x="830" y="49" font-size="14" fill="#191919" font-weight="600" text-anchor="middle">DynamoDB</text>
+<rect x="474" y="96" width="12" height="284" fill="#cce3fd" stroke="#257de0"/>
+<rect x="492" y="176" width="12" height="64" fill="#cce3fd" stroke="#257de0"/>
+<path d="M138 100 H472" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#sb)" />
+<text x="305.0" y="92" font-size="13" fill="#191919" font-weight="400" text-anchor="middle">在聊天 A 提问</text>
+<path d="M472 136 H138" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#sb)" />
+<text x="305.0" y="128" font-size="13" fill="#191919" font-weight="400" text-anchor="middle">流式输出事件 0–11</text>
+<path d="M138 180 H472" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#sb)" />
+<text x="305.0" y="172" font-size="13" fill="#191919" font-weight="400" text-anchor="middle">切到聊天 B 并提问（A 的连接断开）</text>
+<path d="M472 236 H138" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#sb)" />
+<text x="305.0" y="228" font-size="13" fill="#191919" font-weight="400" text-anchor="middle">B 正常回答</text>
+<text x="516" y="212" font-size="12" fill="#666666" font-weight="400" text-anchor="start">A 在后台继续生成，事件存入缓冲</text>
+<path d="M138 292 H472" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#sb)" />
+<text x="305.0" y="284" font-size="13" fill="#191919" font-weight="400" text-anchor="middle">切回 A：attach，从事件 12 开始</text>
+<path d="M472 336 H138" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#sb)" />
+<text x="305.0" y="328" font-size="13" fill="#191919" font-weight="400" text-anchor="middle">补发缺失部分，再接着流式输出</text>
+<path d="M488 376 H822" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#sg)" stroke-dasharray="6,4"/>
+<text x="655.0" y="368" font-size="13" fill="#191919" font-weight="400" text-anchor="middle">回答完成，写入回答</text>
+<path d="M138 500 H472" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#sb)" />
+<text x="305.0" y="492" font-size="13" fill="#191919" font-weight="400" text-anchor="middle">再次打开聊天 A 提问（session ID 不变）</text>
+<rect x="395" y="516" width="170" height="38" rx="8" fill="#fff" stroke="#ea580c" stroke-width="1.5" />
+<text x="480" y="540" font-size="12" fill="#191919" font-weight="600" text-anchor="middle">平台启动新 microVM</text>
+<path d="M822 586 H488" fill="none" stroke="#059669" stroke-width="2" marker-end="url(#sg)" />
+<text x="655.0" y="578" font-size="13" fill="#191919" font-weight="400" text-anchor="middle">读取聊天 A 的历史</text>
+<path d="M472 624 H138" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#sb)" />
+<text x="305.0" y="616" font-size="13" fill="#191919" font-weight="400" text-anchor="middle">带着完整上下文继续回答</text>
+</svg></div></figure>
+<pre>POST /invocations   (runtimeSessionId = 用户)
+{"action": "chat",   "chat_id": "A", "message": "...", "request_id": "..."}   // 提问；同一 microVM 内重试不会重复执行
+{"action": "attach", "run_id": "...", "from": 12}                              // 切回来，从第 12 个事件续接
+{"action": "list_chats"}                                                       // 会话列表，以及哪些正在运行</pre>
+<table><thead><tr><th>情况</th><th>程序的处理</th></tr></thead><tbody>
+<tr><td>同一会话连发两条</td><td>按会话加锁，排队执行，上下文不会错乱</td></tr>
+<tr><td>不同会话同时提问</td><td>并行执行，互不等待</td></tr>
+<tr><td>上下文放在哪里</td><td>内存是缓存，DynamoDB 是准确来源。提问在开始时写入，回答在完成时写入，中途中断会留下没有回答的提问</td></tr>
+<tr><td>新旧 microVM 同时写同一会话</td><td>条件写入，冲突时重新读取再追加。存储层模拟测试中，两个写入方共 40 条没有丢失；两边的轮次可能交错</td></tr>
+<tr><td>后台任务还在跑</td><td><code>/ping</code> 返回 <code>HealthyBusy</code>，避免被当作空闲回收</td></tr></tbody></table>
+<details open><summary>功能验证（真实 GPT 模型）</summary><ul id="demo"></ul></details>
+
+<h2 id="scale">垂直扩容：2 核 8G 到 8 核 32G</h2>
+<p>默认的 2 核 8G 不能突破。要用到 8 核 32G，需要设置 <code>minimumMemoryInMiB=8192</code>，此时 2 核 8G 是计费基线，8 核 32G 是上限。</p>
+<p>microVM 启动时，系统里看到的就是 8 核 32G，所以没有“加核”这个动作。真正要验证的是：用量超过基线时，算力和内存能不能立刻兑现。</p>
+<figure><figcaption>逐级加压时，实际获得的 CPU</figcaption><p class="sub">弹性配置，第 1 轮。灰色虚线是各级启动的重进程数。</p><div id="c-cores"></div>
+<figcaption style="margin-top:14px">同一时间，用户聊天的附加延迟</figcaption><p class="sub">毫秒，已扣除模拟模型的 300 毫秒。每个点是一次请求。</p><div id="c-chat"></div></figure>
+<h3>对处理性能的影响</h3>
+<p>Agent 常要临时跑一小段代码或脚本。下面是这类短工具调用的耗时，后台同时跑着不同数量的重进程。</p>
+<figure><figcaption>短工具调用耗时，中位数（毫秒）</figcaption><p class="sub">只比较落在同一档 CPU（较快一档）上的轮次，<span id="toolsub"></span>。较慢一档的数据在下方。</p><div class="legend"><span><i style="background:var(--orange)"></i>固定 2 核 8G</span><span><i style="background:var(--blue)"></i>弹性 8 核 32G</span></div><div id="c-tool"></div><details><summary>查看完整数据</summary><div class="scroll" id="t-tier"></div><p class="sub">以下为全部轮次（两档 CPU 混合）的中位数：</p><div class="scroll" id="t-cpu"></div></details></figure>
+<h3>聊天从第 8 个重进程开始变慢</h3>
+<p>8 个核都被重任务占满后，聊天变慢，推测是收发消息的主进程要和它们抢 CPU。留出 1 个核，延迟就基本回到空闲水平。把重任务的优先级调低（nice=10）没有改善。</p>
+<div class="duo"><figure><figcaption>聊天附加延迟，中位数（毫秒）</figcaption><p class="sub">弹性配置，3 轮</p><div id="c-head"></div></figure>
+<figure><figcaption>连续 30 分钟满载，实际获得的核数</figcaption><p class="sub" id="soaksub"></p><div id="c-soak"></div></figure></div>
+<h3>内存跨过 8 GB 时没有停顿</h3>
+<p>每次申请并写入 512 MB，一直到 28 GB。跨过 8 GB 基线时，耗时没有变化。释放后再来一遍，前约 17 GB 更快。写入速度因 microVM 而异，另一台弹性配置的 microVM 每次只要约 <span id="memfast"></span> 毫秒，同样没有在 8 GB 处停顿。</p>
+<figure><figcaption>每写入 512 MB 的耗时（毫秒）</figcaption><p class="sub" id="memsub"></p><div class="legend"><span><i style="background:var(--blue)"></i>第一次写入</span><span><i style="background:var(--orange)"></i>释放后再次写入</span></div><div id="c-mem"></div></figure>
+
+<h2 id="conc">并发：能承受多少</h2>
+<h3>同时在线的连接</h3>
+<p>单个 microVM 的连接数有硬上限，不能申请提高：固定配置 250，弹性配置 550。超出的请求在约 0.1 秒内被拒，返回 HTTP 424，正文里写着 429。已建立的连接不受影响。</p>
+<figure><figcaption>同时发起的流式聊天，成功与被拒数量</figcaption><div class="legend"><span><i style="background:var(--blue)"></i>成功</span><span><i style="background:#c2c2c2"></i>被拒</span></div><div id="c-conn"></div><p class="sub">单独测 500 个连接时，每次聊天约多花 0.7 秒，推测瓶颈在本 Demo 的单进程 Python 服务。固定配置在 250 附近就有少量请求被拒，两次测试分别为 18 个和 9 个，原因未查明，建议留出余量。</p></figure>
+<h3>同时运行的后台任务</h3>
+<p id="jobs"></p>
+<table><thead><tr><th>任务类型</th><th>限制因素</th><th>建议上限（弹性配置）</th></tr></thead><tbody>
+<tr><td>等待型：等模型、等 API</td><td>几乎不占资源，实际会先受模型限流影响</td><td>1000 个模拟等待任务正常，未测到上限。任务没有真实的外部连接</td></tr>
+<tr><td>计算型：跑代码、转码</td><td>CPU 核数</td><td>同时 7 个，其余排队</td></tr>
+<tr><td>内存型：大文件、浏览器</td><td>32 GB 总内存</td><td>所有任务的上限之和不超过约 28 GB</td></tr></tbody></table>
+<h3>短请求太密会被拒</h3>
+<p>即使同时处理的请求只有几个，每秒发得太多也会被拒，错误同样是 HTTP 424（正文含 429）。推测请求结束后，连接名额由平台延迟释放；让服务端主动关闭连接没有改善。</p>
+<div class="scroll" id="t-slots"></div>
+<p>单个用户正常聊天很难达到这个频率，要小心的是高频轮询任务状态。建议用一条流式连接推送状态，并在收到 409、424 时退避重试。</p>
+
+<h2 id="fail">故障边界：会话共享命运</h2>
+<p>共用一个 microVM 的代价是，它出问题时该用户的所有会话一起受影响。</p>
+<div class="scroll"><table><thead><tr><th>事件</th><th>实测结果</th><th>应对</th></tr></thead><tbody id="fails"></tbody></table></div>
+
+<h2 id="todo">落地清单</h2>
+<ol><li><strong>由后端生成 session ID。</strong>用鉴权后的用户 ID 计算，不接受客户端传入，否则可能进入别人的 microVM。</li>
+<li><strong>显式设置 <code>minimumMemoryInMiB=8192</code>。</strong>每次更新 Runtime 都要带上，漏掉会退回默认的 2 核 8G。</li>
+<li><strong>重任务放进子进程，最多同时 7 个，每个都设内存上限。</strong></li>
+<li><strong>运行与连接分开，</strong>并给每次提问带上 <code>request_id</code>。</li>
+<li><strong>长任务定期保存进度。</strong>microVM 最长运行 8 小时，到期会全部中断。</li>
+<li><strong>算清成本再选弹性配置。</strong>见下。</li></ol>
+<h3>成本</h3>
+<p>弹性配置的基线从会话启动一直计费到结束，空闲也算。按 ARM 单价，2 核 8G 基线约 <strong>$0.305/小时</strong>，挂满 8 小时约 $2.44；跑满 8 核 32G 时约 $1.22/小时。默认配置只按实际用量计费，但单价高约 28%。</p>
+<p>如果多数用户只是聊天，可以默认用固定配置，只给有重任务的用户使用弹性配置。<code>minimumMemoryInMiB=4096</code>（峰值 4 核 16G）是折中选项，本次没有测试。</p>
+<p class="sub">单价来自 <a href="https://aws.amazon.com/bedrock/agentcore/pricing/">AgentCore 定价页</a>，规格来自 <a href="https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-how-it-works.html">Runtime 文档</a>和<a href="https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/bedrock-agentcore-limits.html">配额文档</a>，查阅于 2026-12-24。</p>
+
+<h2 id="method">测试方法与局限</h2>
+<ul><li>压测用模拟模型，固定等待 300 毫秒，但完整经过 OpenAI Agents SDK 和 DynamoDB。这样测的是 microVM，而不是模型限流。</li>
+<li>聊天请求按固定节奏发出，不等上一个返回，避免掩盖排队。客户端与 Runtime 在同一区域，网络往返包含在延迟里。</li>
+<li>一半的探测请求会带一次短工具调用，它本身也占用少量 CPU。microVM 刚启动的十几秒内，首次工具调用明显更慢，可达 1 秒左右。</li>
+<li>一次性发出大量请求后，入口曾返回 403，推测是频率防护。受影响的轮次已作废或重测；发版测试在更新完成后也遇到 17 次。</li>
+<li>不同 microVM 的单核速度有两档，相差约 40%，两种配置里都出现过。因此扩容比较的是获得的核数，工具耗时只在同一档 CPU 内比较。</li>
+<li>8 小时到期用 180 秒的最长寿命模拟。30 分钟满载只测了 1 轮，内存写满共测 3 次。</li>
+<li>只测了一个区域、一天内的几个小时，不代表长期保证。</li></ul>
+</main><div id="tip"></div>
+<script>
+const D={"cpu":{"default":[{"n":0,"runs":3,"cores":0.0,"chat":152.2,"chat95":419.4,"tool":116.9,"tool95":469.6,"first_s":null},{"n":2,"runs":3,"cores":1.7,"chat":192.8,"chat95":240.3,"tool":221.4,"tool95":257.8,"first_s":1.0},{"n":4,"runs":3,"cores":1.6,"chat":181.5,"chat95":240.6,"tool":333.9,"tool95":373.6,"first_s":0.996},{"n":8,"runs":3,"cores":1.6,"chat":215.8,"chat95":278.0,"tool":619.4,"tool95":665.6,"first_s":0.995},{"n":12,"runs":3,"cores":1.6,"chat":241.4,"chat95":321.2,"tool":932.2,"tool95":1033.3,"first_s":1.01},{"n":0,"runs":3,"cores":0.0,"chat":110.9,"chat95":194.2,"tool":116.4,"tool95":117.5,"first_s":null}],"flex":[{"n":0,"runs":3,"cores":0.0,"chat":145.5,"chat95":385.8,"tool":83.2,"tool95":439.6,"first_s":null},{"n":2,"runs":3,"cores":2.0,"chat":121.7,"chat95":153.2,"tool":82.6,"tool95":84.5,"first_s":0.997},{"n":4,"runs":3,"cores":4.0,"chat":116.0,"chat95":146.2,"tool":82.7,"tool95":85.3,"first_s":0.998},{"n":8,"runs":3,"cores":7.8,"chat":314.2,"chat95":398.9,"tool":179.5,"tool95":200.0,"first_s":0.997},{"n":12,"runs":3,"cores":7.8,"chat":284.9,"chat95":373.8,"tool":179.6,"tool95":199.7,"first_s":0.996},{"n":0,"runs":3,"cores":0.0,"chat":113.8,"chat95":163.8,"tool":83.4,"tool95":85.1,"first_s":null}]},"tool_by_tier":{"fast":{"default":{"runs":1,"ms":{"2":168.9,"4":253.1,"8":422.1,"12":621.7}},"flex":{"runs":2,"ms":{"2":82.5,"4":82.7,"8":179.1,"12":179.6}}},"slow":{"default":{"runs":2,"ms":{"2":226.4,"4":342.9,"8":625.6,"12":946.8}},"flex":{"runs":1,"ms":{"2":115.0,"4":114.8,"8":241.8,"12":242.0}}}},"nice":[{"n":0,"runs":2,"cores":0.0,"chat":118.9,"chat95":433.9,"tool":83.3,"tool95":605.5,"first_s":null},{"n":2,"runs":2,"cores":2.0,"chat":117.3,"chat95":131.1,"tool":83.2,"tool95":84.7,"first_s":0.998},{"n":4,"runs":2,"cores":4.0,"chat":116.3,"chat95":174.8,"tool":82.8,"tool95":85.0,"first_s":0.999},{"n":8,"runs":2,"cores":7.8,"chat":304.4,"chat95":370.9,"tool":179.1,"tool95":201.1,"first_s":0.999},{"n":12,"runs":2,"cores":7.8,"chat":285.5,"chat95":369.2,"tool":184.0,"tool95":193.6,"first_s":0.992},{"n":0,"runs":2,"cores":0.0,"chat":106.3,"chat95":139.5,"tool":83.5,"tool95":85.4,"first_s":null}],"head":[{"n":0,"runs":3,"cores":0.0,"chat":121.1,"chat95":183.2,"tool":83.0,"tool95":96.5,"first_s":null},{"n":5,"runs":3,"cores":5.0,"chat":119.2,"chat95":141.7,"tool":82.3,"tool95":83.7,"first_s":0.999},{"n":6,"runs":3,"cores":6.0,"chat":115.3,"chat95":149.0,"tool":82.9,"tool95":83.9,"first_s":0.998},{"n":7,"runs":3,"cores":7.0,"chat":130.7,"chat95":159.7,"tool":85.2,"tool95":87.8,"first_s":1.0},{"n":8,"runs":3,"cores":7.8,"chat":309.5,"chat95":375.9,"tool":179.2,"tool95":199.2,"first_s":1.0}],"timeline":{"cores":[[15.5,2.0],[16.0,2.0],[16.5,2.0],[17.0,2.0],[17.5,2.01],[18.0,2.01],[18.5,2.0],[19.0,2.0],[19.5,2.01],[20.0,2.01],[20.5,2.01],[21.0,2.01],[21.5,2.0],[22.0,2.0],[22.5,2.0],[23.0,2.0],[23.5,2.0],[24.0,2.01],[24.5,2.0],[25.0,2.0],[25.5,2.01],[26.0,2.01],[26.5,2.0],[27.0,2.0],[27.5,2.0],[28.0,2.0],[28.5,2.0],[29.0,2.0],[29.5,2.01],[30.0,2.0],[30.5,2.0],[31.0,2.0],[31.5,2.01],[32.0,2.0],[32.5,2.01],[33.0,2.01],[33.5,2.01],[34.0,2.01],[34.5,2.01],[35.0,2.0],[35.5,4.01],[36.0,4.01],[36.5,4.0],[37.0,4.01],[37.5,4.01],[38.0,4.01],[38.5,4.01],[39.0,4.01],[39.5,4.01],[40.0,4.01],[40.5,4.01],[41.0,4.01],[41.5,4.01],[42.0,4.01],[42.5,4.01],[43.0,4.01],[43.5,4.01],[44.0,4.0],[44.5,4.01],[45.0,4.0],[45.5,4.01],[46.0,4.01],[46.5,4.01],[47.0,4.01],[47.5,4.0],[48.0,4.01],[48.5,4.01],[49.0,4.0],[49.5,4.01],[50.0,4.01],[50.5,4.01],[51.0,4.01],[51.5,4.01],[52.0,4.01],[52.5,4.01],[53.0,4.01],[53.5,4.01],[54.0,4.01],[54.5,4.01],[55.0,4.01],[55.5,7.89],[56.0,7.72],[56.5,7.82],[57.0,7.78],[57.5,7.83],[58.0,7.78],[58.5,7.78],[59.0,7.79],[59.5,7.77],[60.0,7.8],[60.5,7.8],[61.0,7.8],[61.5,7.85],[62.0,7.73],[62.5,7.74],[63.0,7.82],[63.5,7.8],[64.0,7.82],[64.5,7.81],[65.0,7.76],[65.5,7.8],[66.0,7.79],[66.5,7.83],[67.0,7.74],[67.5,7.81],[68.0,7.8],[68.5,7.79],[69.0,7.79],[69.5,7.83],[70.0,7.78],[70.5,7.73],[71.0,7.83],[71.5,7.8],[72.0,7.83],[72.5,7.75],[73.0,7.81],[73.5,7.78],[74.0,7.92],[74.5,7.62],[75.0,7.85],[76.0,7.9],[76.5,7.88],[77.0,7.76],[77.5,7.74],[78.0,7.88],[78.5,7.9],[79.0,7.76],[79.5,7.92],[80.0,7.78],[80.5,7.75],[81.0,7.82],[81.5,7.87],[82.0,7.82],[82.5,7.81],[83.0,7.79],[83.5,7.79],[84.0,7.82],[84.5,7.78],[85.0,7.86],[85.5,7.91],[86.0,7.78],[86.5,7.79],[87.0,7.84],[87.5,7.78],[88.0,7.83],[88.5,7.89],[89.0,7.81],[89.5,7.8],[90.0,7.82],[90.5,7.81],[91.0,7.81],[91.5,7.83],[92.0,7.82],[92.5,7.77],[93.0,7.82],[93.5,7.88],[94.0,7.78],[94.5,7.85],[95.0,7.91],[95.5,8.06]],"stages":[[0.0,0],[15.0,2],[35.1,4],[55.3,8],[75.5,12],[95.7,0]],"chat":[[0.0,266],[0.5,467],[1.0,276],[1.5,204],[2.0,190],[2.5,174],[3.0,132],[3.5,199],[4.0,140],[4.5,121],[5.0,141],[5.5,164],[6.0,134],[6.5,156],[7.0,118],[7.5,140],[8.0,165],[8.5,145],[9.0,157],[9.5,173],[10.0,155],[10.5,146],[11.0,130],[11.5,139],[12.0,144],[12.5,118],[13.0,124],[13.5,161],[14.0,131],[14.5,143],[15.0,121],[15.5,134],[16.0,132],[16.5,149],[17.0,124],[17.5,126],[18.0,95],[18.5,129],[19.0,142],[19.5,153],[20.0,118],[20.5,118],[21.0,98],[21.5,90],[22.0,122],[22.5,121],[23.0,132],[23.5,119],[24.0,119],[24.5,171],[25.0,126],[25.5,110],[26.0,116],[26.5,150],[27.0,126],[27.5,92],[28.0,95],[28.5,138],[29.0,102],[29.5,95],[30.0,129],[30.5,114],[31.0,122],[31.5,122],[32.0,104],[32.5,97],[33.0,119],[33.5,126],[34.0,129],[34.5,116],[35.0,112],[35.5,97],[36.0,112],[36.5,119],[37.0,127],[37.5,113],[38.0,124],[38.5,111],[39.0,139],[39.5,107],[40.0,126],[40.5,93],[41.0,138],[41.5,132],[42.0,120],[42.5,95],[43.0,94],[43.5,119],[44.0,123],[44.5,117],[45.0,121],[45.5,146],[46.0,96],[46.5,103],[47.0,100],[47.5,109],[48.0,111],[48.5,120],[49.0,101],[49.5,118],[50.0,119],[50.5,121],[51.0,92],[51.5,112],[52.0,116],[52.5,121],[53.0,122],[53.5,136],[54.0,101],[54.5,117],[55.0,169],[55.5,290],[56.0,321],[56.5,240],[57.0,340],[57.5,325],[58.0,349],[58.5,338],[59.0,290],[59.5,289],[60.0,269],[60.5,214],[61.0,248],[61.5,289],[62.0,319],[62.5,249],[63.0,320],[63.5,349],[64.0,339],[64.5,257],[65.0,301],[65.5,230],[66.0,260],[66.5,249],[67.0,239],[67.5,310],[68.0,310],[68.5,299],[69.0,290],[69.5,289],[70.0,339],[70.5,229],[71.0,309],[71.5,359],[72.0,390],[72.5,279],[73.0,364],[73.5,282],[74.0,350],[74.5,340],[75.0,300],[75.5,310],[76.0,320],[76.5,279],[77.0,265],[77.5,280],[78.0,281],[78.5,240],[79.0,270],[79.5,241],[80.0,190],[80.5,299],[81.0,251],[81.5,220],[82.0,271],[82.5,311],[83.0,310],[83.5,331],[84.0,299],[84.5,309],[85.0,259],[85.5,280],[86.0,289],[86.5,310],[87.0,213],[87.5,379],[88.0,321],[88.5,309],[89.0,299],[89.5,310],[90.0,272],[90.5,279],[91.0,369],[91.5,391],[92.0,309],[92.5,278],[93.0,259],[93.5,249],[94.0,268],[94.5,330],[95.0,309],[95.5,174],[96.0,115],[96.5,124],[97.0,114],[97.5,98],[98.0,108],[98.5,122],[99.0,114],[99.5,92],[100.0,98],[100.5,99],[101.0,113],[101.5,132],[102.0,101],[102.5,88],[103.0,117],[103.5,117],[104.0,135],[104.5,113],[105.0,97],[105.5,145],[106.0,129],[106.5,109],[107.0,125],[107.5,131],[108.0,106],[108.5,105]]},"soak":{"cores":[7.71,7.93,7.96,7.98,7.97,7.94,7.96,7.98,7.97,7.94,7.97,7.96,7.98,7.94,7.96,7.98,7.95,7.95,7.97,7.98,7.95,7.95,7.98,7.96,7.94,7.96,7.98,7.96,7.95,7.96],"probes":900,"errors":0,"chat":[332.3,392.2,506.5]},"mem":{"r1":{"first":[[512,92.2],[1024,111.1],[1536,105.0],[2048,91.4],[2560,91.4],[3072,93.6],[3584,92.8],[4096,92.5],[4608,89.3],[5120,90.5],[5632,92.5],[6144,90.2],[6656,93.1],[7168,90.2],[7680,90.2],[8192,91.3],[8704,90.6],[9216,91.0],[9728,93.1],[10240,90.5],[10752,90.3],[11264,91.0],[11776,90.3],[12288,90.2],[12800,93.2],[13312,90.4],[13824,92.7],[14336,93.3],[14848,92.7],[15360,93.3],[15872,90.7],[16384,90.6],[16896,90.8],[17408,91.0],[17920,93.2],[18432,91.2],[18944,90.0],[19456,90.6],[19968,90.7],[20480,90.5],[20992,90.3],[21504,90.4],[22016,90.3],[22528,90.4],[23040,91.0],[23552,89.8],[24064,90.0],[24576,90.8],[25088,90.5],[25600,90.8],[26112,90.4],[26624,90.9],[27136,90.0],[27648,90.9],[28160,90.8],[28672,90.7]],"second":[[512,54.7],[1024,40.7],[1536,41.1],[2048,41.6],[2560,41.9],[3072,41.7],[3584,41.7],[4096,41.8],[4608,41.2],[5120,41.8],[5632,41.8],[6144,41.8],[6656,41.6],[7168,41.6],[7680,41.6],[8192,41.4],[8704,41.8],[9216,41.7],[9728,41.8],[10240,41.9],[10752,41.2],[11264,41.8],[11776,41.8],[12288,41.8],[12800,41.9],[13312,42.1],[13824,41.7],[14336,41.7],[14848,41.3],[15360,41.3],[15872,40.7],[16384,41.5],[16896,41.7],[17408,49.1],[17920,89.7],[18432,89.0],[18944,89.7],[19456,89.6],[19968,92.3],[20480,92.5],[20992,92.2],[21504,92.3],[22016,92.2],[22528,92.1],[23040,92.3],[23552,92.4],[24064,92.2],[24576,92.2],[25088,92.3],[25600,92.3],[26112,92.2],[26624,92.2],[27136,92.3],[27648,92.2],[28160,92.3],[28672,92.2]],"chat":[117.2,283.9],"probes":255,"errors":0},"r2":{"first":[[512,89.3],[1024,89.2],[1536,89.3],[2048,89.3],[2560,89.4],[3072,89.3],[3584,89.3],[4096,89.3],[4608,89.3],[5120,89.2],[5632,89.2],[6144,89.6],[6656,89.2],[7168,89.4],[7680,89.3],[8192,89.3],[8704,89.5],[9216,89.4],[9728,89.5],[10240,89.3],[10752,89.5],[11264,89.1],[11776,89.4],[12288,89.4],[12800,89.5],[13312,89.0],[13824,89.5],[14336,89.3],[14848,89.7],[15360,89.6],[15872,89.5],[16384,89.4],[16896,89.6],[17408,89.5],[17920,89.6],[18432,89.4],[18944,89.6],[19456,89.3],[19968,89.5],[20480,89.3],[20992,89.5],[21504,89.4],[22016,89.3],[22528,89.4],[23040,89.4],[23552,96.7],[24064,97.1],[24576,96.0],[25088,95.7],[25600,90.1],[26112,90.3],[26624,90.7],[27136,90.6],[27648,90.6],[28160,90.5],[28672,90.1]],"second":[[512,53.8],[1024,41.5],[1536,41.4],[2048,41.6],[2560,42.0],[3072,41.7],[3584,41.8],[4096,41.8],[4608,41.7],[5120,41.7],[5632,42.0],[6144,41.9],[6656,41.9],[7168,42.2],[7680,42.0],[8192,41.7],[8704,41.7],[9216,41.7],[9728,41.8],[10240,42.1],[10752,42.7],[11264,42.9],[11776,42.7],[12288,42.5],[12800,42.0],[13312,41.9],[13824,41.6],[14336,41.5],[14848,41.3],[15360,41.5],[15872,41.2],[16384,41.4],[16896,41.4],[17408,50.9],[17920,89.9],[18432,90.0],[18944,89.8],[19456,90.6],[19968,90.4],[20480,90.5],[20992,91.4],[21504,91.3],[22016,91.3],[22528,91.5],[23040,91.4],[23552,92.2],[24064,92.2],[24576,91.9],[25088,92.3],[25600,92.4],[26112,91.8],[26624,94.0],[27136,93.3],[27648,93.7],[28160,93.2],[28672,93.9]],"chat":[127.9,306.0],"probes":255,"errors":0}},"oom":{"mem-default-protect":{"last_mb":7168,"vm_replaced":true,"failed_turns":12,"outage_s":2.5,"first_ok_ms":741},"mem-default-noprotect":{"last_mb":7168,"vm_replaced":true,"failed_turns":12,"outage_s":2.5,"first_ok_ms":673},"mem-flex-oom":{"last_mb":31232,"vm_replaced":true,"failed_turns":15,"outage_s":3.3,"first_ok_ms":669},"mem-default-limit":{"last_mb":5632,"vm_replaced":false,"failed_turns":0,"outage_s":0,"first_ok_ms":null}},"conn":[{"runtime":"default","n":50,"ok":50,"p50":140.6,"p95":179.6},{"runtime":"default","n":150,"ok":150,"p50":189.2,"p95":240.7},{"runtime":"default","n":250,"ok":241,"p50":167.8,"p95":235.4},{"runtime":"default","n":300,"ok":250,"p50":290.3,"p95":447.9},{"runtime":"default","n":400,"ok":250,"p50":259.7,"p95":330.7},{"runtime":"flex","n":250,"ok":250,"p50":166.2,"p95":253.4},{"runtime":"flex","n":500,"ok":500,"p50":718.7,"p95":1111.3},{"runtime":"flex","n":550,"ok":550,"p50":1132.1,"p95":1484.0},{"runtime":"flex","n":700,"ok":550,"p50":2333.6,"p95":2860.7}],"jobs":[{"runtime":"default","n":300,"ok":80,"p50":120.6,"p95":216.9,"rss":111,"running":300},{"runtime":"flex","n":1000,"ok":80,"p50":100.5,"p95":126.2,"rss":113,"running":1000}],"slots":[{"runtime":"default","rps":10,"close":0,"sent":200,"failed":0,"peak_inflight":2,"first_fail_s":null},{"runtime":"default","rps":10,"close":1,"sent":200,"failed":0,"peak_inflight":2,"first_fail_s":null},{"runtime":"default","rps":20,"close":0,"sent":400,"failed":9,"peak_inflight":4,"first_fail_s":7.7},{"runtime":"default","rps":20,"close":1,"sent":400,"failed":11,"peak_inflight":4,"first_fail_s":7.3},{"runtime":"default","rps":40,"close":0,"sent":800,"failed":380,"peak_inflight":6,"first_fail_s":3.9},{"runtime":"default","rps":40,"close":1,"sent":800,"failed":394,"peak_inflight":6,"first_fail_s":3.4},{"runtime":"default","rps":80,"close":0,"sent":1600,"failed":1138,"peak_inflight":9,"first_fail_s":2.5},{"runtime":"default","rps":80,"close":1,"sent":1600,"failed":1135,"peak_inflight":11,"first_fail_s":3.0},{"runtime":"flex","rps":40,"close":0,"sent":800,"failed":0,"peak_inflight":6,"first_fail_s":null},{"runtime":"flex","rps":40,"close":1,"sent":800,"failed":0,"peak_inflight":6,"first_fail_s":null},{"runtime":"flex","rps":80,"close":0,"sent":1600,"failed":74,"peak_inflight":12,"first_fail_s":5.2},{"runtime":"flex","rps":80,"close":1,"sent":1600,"failed":110,"peak_inflight":10,"first_fail_s":5.4}],"mem_fast_vm_ms":22.5,"demo":[{"name":"first turn","ok":true},{"name":"two chats share one microVM","ok":true},{"name":"contexts do not mix","ok":true},{"name":"switch away and resume the stream","ok":true},{"name":"same chat is serialized","ok":true},{"name":"retry with same request_id runs once","ok":true},{"name":"agent starts a background job via tool","ok":true},{"name":"new microVM restores the chat from DynamoDB","ok":true},{"name":"lost job is reported as interrupted","ok":true}],"expiry":{"at":174,"first_ms":3979,"items":498,"from":"dynamodb","failed":0},"cold_ms":{"default":{"n":7,"p50":2320,"min":1981,"max":6358},"flex":{"n":12,"p50":2347,"min":2185,"max":4760}}},$=i=>document.getElementById(i),B='#257de0',O='#f47230',G='#c2c2c2',NS='http://www.w3.org/2000/svg';
+const tip=$('tip'),show=(e,t)=>{tip.textContent=t;const r=e.clientX===undefined?e.target.getBoundingClientRect():{left:e.clientX,top:e.clientY};tip.style.opacity=1;tip.style.left=Math.min(innerWidth-tip.offsetWidth-8,r.left+12)+'px';tip.style.top=Math.max(8,r.top-tip.offsetHeight-10)+'px'},hide=()=>tip.style.opacity=0;
+function el(p,t,a,s){const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);if(s!==undefined)e.textContent=s;p.append(e);return e}
+function frame(id,h,yMax,ticks,L=44){const c=$(id);c.textContent='';const W=Math.max(280,c.clientWidth),s=el(c,'svg',{viewBox:`0 0 ${W} ${h}`,width:W,height:h,role:'img'}),T=12,Bm=30,y=v=>T+(h-T-Bm)*(1-v/yMax);
+ ticks.forEach(v=>{el(s,'line',{x1:L,x2:W-8,y1:y(v),y2:y(v),stroke:v?'#e7e7e7':'#c2c2c2'});el(s,'text',{x:L-8,y:y(v)+4,'text-anchor':'end','font-size':12,fill:'#666'},v)});return{s,W,h,y,L,R:W-8,base:y(0)}}
+const xt=(f,x,t,a='middle')=>el(f.s,'text',{x,y:f.h-9,'text-anchor':a,'font-size':12,fill:'#666'},t);
+function hit(f,x,y,w,h,t){const r=el(f.s,'rect',{x,y,width:w,height:h,fill:'transparent',class:'hit',tabindex:0,'aria-label':t});r.onmousemove=r.onfocus=e=>show(e,t);r.onmouseleave=r.onblur=hide}
+function bar(f,x,w,v,c,lab){const y=f.y(v),r=Math.min(4,w/2,f.base-y);el(f.s,'path',{d:`M${x} ${f.base}V${y+r}q0 ${-r} ${r} ${-r}h${w-2*r}q${r} 0 ${r} ${r}V${f.base}z`,fill:c});if(lab)el(f.s,'text',{x:x+w/2,y:y-5,'text-anchor':'middle','font-size':12,fill:'#191919'},lab)}
+function line(f,pts,c){el(f.s,'path',{d:'M'+pts.map(p=>p.join(' ')).join('L'),fill:'none',stroke:c,'stroke-width':2,'stroke-linejoin':'round'})}
+function draw(){
+ const T=D.timeline,X=106,st=T.stages.concat([[X,null]]);let f=frame('c-cores',190,9,[0,2,4,6,8]),sx=t=>f.L+(f.R-f.L)*Math.min(t,X)/X;
+ st.slice(0,-1).forEach(([t,n],i)=>{const a=sx(t),b=sx(st[i+1][0]),v=Math.min(n,8);el(f.s,'line',{x1:a,x2:b,y1:f.y(v),y2:f.y(v),stroke:'#999','stroke-dasharray':'4 4'});if(n)el(f.s,'text',{x:a+6,y:f.y(v)-6,'font-size':12,fill:'#666'},f.W<520?n+' 个':n==12?'12 个（上限 8 核）':n+' 个进程')});
+ let seg=[];const flush=()=>{if(seg.length>1)line(f,seg,B);seg=[]};T.cores.forEach(([t,v],i)=>{if(i&&t-T.cores[i-1][0]>1.1)flush();seg.push([sx(t+.5),f.y(Math.min(v,8.6))])});flush();
+ T.cores.forEach(([t,v])=>hit(f,sx(t),12,Math.max(2,sx(.5)-sx(0)),148,`第 ${t} 秒\n${v.toFixed(1)} 核`));[0,20,40,60,80,100].forEach(t=>xt(f,sx(t),t+' 秒'));
+ f=frame('c-chat',190,600,[0,200,400,600]);T.chat.filter(p=>p[0]<X).forEach(([t,v])=>{el(f.s,'circle',{cx:sx(t),cy:f.y(Math.min(v,600)),r:4,fill:B,stroke:'#fff','stroke-width':1});hit(f,sx(t)-6,f.y(Math.min(v,600))-8,12,16,`第 ${t.toFixed(0)} 秒\n附加 ${v} 毫秒`)});[0,20,40,60,80,100].forEach(t=>xt(f,sx(t),t+' 秒'));
+ f=frame('c-tool',240,800,[0,200,400,600,800]);const ns=[2,4,8,12];ns.forEach((n,i)=>{const w=(f.R-f.L)/4,bw=Math.min(54,w/3),x=f.L+w*i+w/2,Q=D.tool_by_tier.fast,a=Q.default.ms[n],b=Q.flex.ms[n];bar(f,x-bw-1,bw,a,O,Math.round(a));bar(f,x+1,bw,b,B,Math.round(b));xt(f,x,n+' 个重进程');hit(f,x-w/2,12,w,198,`${n} 个重进程\n固定：${Math.round(a)} 毫秒\n弹性：${Math.round(b)} 毫秒\n相差 ${(a/b).toFixed(1)} 倍`)});
+ f=frame('c-head',220,400,[0,100,200,300,400]);D.head.forEach((r,i)=>{const w=(f.R-f.L)/D.head.length,x=f.L+w*i+w/2;bar(f,x-Math.min(20,w/3),Math.min(40,w/1.5),r.chat,B,Math.round(r.chat));xt(f,x,r.n?r.n+' 个':'空闲');hit(f,x-w/2,12,w,178,`${r.n} 个重进程\n中位 ${Math.round(r.chat)} 毫秒\np95 ${Math.round(r.chat95)} 毫秒`)});
+ f=frame('c-soak',220,9,[0,2,4,6,8]);const xs=i=>f.L+6+(f.R-f.L-12)*i/29;line(f,D.soak.cores.map((v,i)=>[xs(i),f.y(v)]),B);D.soak.cores.forEach((v,i)=>hit(f,xs(i)-5,12,10,178,`第 ${i+1} 分钟\n${v.toFixed(2)} 核`));[0,9,19,29].forEach(i=>xt(f,xs(i),(i+1)+(i==29?' 分':''),i==29?'end':'middle'));
+ f=frame('c-mem',220,120,[0,40,80,120]);const M=D.mem.r2,xm=v=>f.L+(f.R-f.L)*v/29000;el(f.s,'line',{x1:xm(8192),x2:xm(8192),y1:12,y2:f.base,stroke:'#999','stroke-dasharray':'4 4'});el(f.s,'text',{x:xm(8192)+6,y:24,'font-size':12,fill:'#666'},'8 GB 基线');
+ line(f,M.first.map(p=>[xm(p[0]),f.y(p[1])]),B);line(f,M.second.map(p=>[xm(p[0]),f.y(p[1])]),O);M.first.forEach((p,i)=>hit(f,xm(p[0]-512),12,xm(512)-xm(0),178,`写到 ${(p[0]/1024).toFixed(1)} GB\n第一次 ${p[1]} 毫秒\n再次 ${M.second[i][1]} 毫秒`));[0,8,16,24].forEach(g=>xt(f,xm(g*1024),g+' GB'));
+ f=frame('c-conn',240,750,[0,250,500,750]);D.conn.forEach((r,i)=>{const w=(f.R-f.L)/D.conn.length,bw=Math.min(44,w*.6),x=f.L+w*i+w/2;const rej=r.n-r.ok;if(rej){el(f.s,'rect',{x:x-bw/2,y:f.y(r.n),width:bw,height:Math.max(1,f.y(r.ok)-f.y(r.n)-2),fill:G,rx:3});}bar(f,x-bw/2,bw,r.ok,B);el(f.s,'text',{x,y:f.y(r.n)-5,'text-anchor':'middle','font-size':12,fill:'#191919'},r.ok);xt(f,x,f.W<520?r.n:(r.runtime=='flex'?'弹性 ':'固定 ')+r.n);hit(f,x-w/2,12,w,198,`${r.runtime=='flex'?'弹性':'固定'}配置，发起 ${r.n}\n成功 ${r.ok}，被拒 ${rej}\n附加延迟中位 ${Math.round(r.p50)} 毫秒`)});
+}
+const table=(id,h,rows)=>{const t=document.createElement('table'),a=t.createTHead().insertRow();h.forEach(x=>{const c=document.createElement('th');c.textContent=x;a.append(c)});const b=t.createTBody();rows.forEach(r=>{const w=b.insertRow();r.forEach(x=>{const c=w.insertCell();c.className='n';c.textContent=x})});$(id).append(t)};
+const F=n=>D.cpu.flex.find(r=>r.n==n),h7=D.head.find(r=>r.n==7),h0=D.head[0];
+[[F(8).cores+' 核','重任务实际获得的算力，第 1 秒到位'],[D.soak.errors+' 次失败',`30 分钟满载期间的 ${D.soak.probes} 次用户请求`],[Math.round(h7.chat)+' 毫秒',`7 个重任务并行时的聊天附加延迟，空闲时 ${Math.round(h0.chat)} 毫秒`],['550 个','单个 microVM 的连接上限，固定配置为 250']].forEach(([a,b])=>{const d=document.createElement('div');d.className='tile';const x=document.createElement('b');x.textContent=a;const s=document.createElement('span');s.textContent=b;d.append(x,s);$('tiles').append(d)});
+const zh={'first turn':'首轮对话正常','two chats share one microVM':'两个会话运行在同一个 microVM','contexts do not mix':'两个会话的上下文不串','switch away and resume the stream':'中途切走再切回，输出一字不缺','same chat is serialized':'同一会话的消息排队执行','retry with same request_id runs once':'重试同一请求不会重复执行','agent starts a background job via tool':'Agent 能通过工具启动后台任务','new microVM restores the chat from DynamoDB':'microVM 被停止后，从 DynamoDB 恢复会话','lost job is reported as interrupted':'丢失的任务被标记为已中断'};
+D.demo.forEach(r=>{const l=document.createElement('li'),s=document.createElement('span');s.className=r.ok?'ok':'no';s.textContent=r.ok?'通过 ':'失败 ';l.append(s,zh[r.name]||r.name);$('demo').append(l)});
+$('soaksub').textContent=`8 个重进程，期间 ${D.soak.probes} 次用户请求，${D.soak.errors} 次失败，聊天附加延迟中位 ${Math.round(D.soak.chat[0])} 毫秒`;
+$('memsub').textContent=`弹性配置，第 2 轮。两轮共 ${D.mem.r1.probes+D.mem.r2.probes} 次聊天请求，${D.mem.r1.errors+D.mem.r2.errors} 次失败`;
+{const a=D.jobs.find(j=>j.runtime=='default'),b=D.jobs.find(j=>j.runtime=='flex');$('jobs').textContent=`固定配置同时挂 ${a.running} 个、弹性配置同时挂 ${b.running} 个等待型任务时，各发 80 次聊天，全部成功，附加延迟中位数分别为 ${Math.round(a.p50)} 和 ${Math.round(b.p50)} 毫秒。主进程内存只有约 ${b.rss} MB。`}
+table('t-cpu',['配置','重进程','获得核数','聊天 p50','聊天 p95','工具 p50','工具 p95'],['default','flex'].flatMap(k=>D.cpu[k].filter(r=>r.n).map(r=>[k=='flex'?'弹性':'固定',r.n,r.cores,...[r.chat,r.chat95,r.tool,r.tool95].map(v=>Math.round(v)+' ms')])));
+{const q=D.tool_by_tier,g=(t,k)=>[2,4,8,12].map(n=>Math.round(q[t][k].ms[n])+' ms');$('toolsub').textContent=`固定配置 ${q.fast.default.runs} 轮，弹性配置 ${q.fast.flex.runs} 轮`;table('t-tier',['CPU 档位','配置','轮数','2 个重进程','4 个','8 个','12 个'],['fast','slow'].flatMap(t=>['default','flex'].map(k=>[t=='fast'?'较快':'较慢',k=='flex'?'弹性':'固定',q[t][k].runs,...g(t,k)])))}
+$('memfast').textContent=Math.round(D.mem_fast_vm_ms);
+table('t-slots',['配置','每秒请求','同时处理峰值','发出','被拒','首次被拒'],D.slots.filter(r=>!r.close).map(r=>[r.runtime=='flex'?'弹性':'固定',r.rps,r.peak_inflight,r.sent,`${r.failed}（${Math.round(r.failed/r.sent*100)}%）`,r.first_fail_s?`第 ${r.first_fail_s} 秒`:'无']));
+{const o=D.oom,a=o['mem-default-protect'],b=o['mem-flex-oom'],l=o['mem-default-limit'],e=D.expiry;
+[['内存写满',`固定配置写到约 ${(a.last_mb/1024).toFixed(0)} GB、弹性配置写到约 ${(b.last_mb/1024).toFixed(0)} GB 后，整个 microVM 被替换。${a.failed_turns}～${b.failed_turns} 次请求失败（每秒发 4 次），${Math.min(a.outage_s,b.outage_s)}～${Math.max(a.outage_s,b.outage_s)} 秒后恢复。优先杀死重任务的设置没能避免。`,`给每个任务进程设内存上限。设为 6 GB 后，超限任务自己失败，microVM 不受影响，聊天 ${l.failed_turns} 次失败。该限制按单个进程计算，任务再启动的子进程要另外计入。`],
+['达到最长寿命',`到期后下一条消息没有报错，但耗时 ${(e.first_ms/1000).toFixed(1)} 秒，${e.items} 条历史全部恢复。正在输出的回答中断且未保存，后台任务中断。`,'长任务保存进度；临近 8 小时不再接新的长任务。'],
+['发布新版本','更新耗时约 4 分钟，期间运行中的会话留在原 microVM，请求全部成功，后台任务继续。','新版本只对新启动的 microVM 生效，新旧版本会并存一段时间。']].forEach(r=>{const w=$('fails').insertRow();r.forEach(x=>w.insertCell().textContent=x)})}
+draw();let rt;addEventListener('resize',()=>{clearTimeout(rt);rt=setTimeout(draw,120)});
+</script></body></html>
